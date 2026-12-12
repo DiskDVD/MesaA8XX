@@ -6,6 +6,7 @@
  *    Rob Clark <robclark@freedesktop.org>
  */
 
+#include "util/macros.h"
 #include "util/u_call_once.h"
 #include "util/u_debug.h"
 #include "util/ralloc.h"
@@ -421,6 +422,20 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
    compiler->has_isam_ssbo = compiler->gen >= 6;
 
    compiler->reg_size_vec4 = dev_info->props.reg_size_vec4;
+
+   /* A/B knob: IR3_REG_SCALE=<50..100> scales the usable register file
+    * percentage. Debug options are not compile-time constants, so this
+    * cannot use a static const initializer in C; cache it lazily instead.
+    * Unset/0 keeps the full register file described by the device info.
+    */
+   {
+      static int scale = -1;
+      if (scale < 0)
+         scale = debug_get_num_option("IR3_REG_SCALE", 0);
+      if (scale)
+         compiler->reg_size_vec4 =
+            compiler->reg_size_vec4 * (uint32_t)CLAMP(scale, 50, 100) / 100;
+   }
 
    if (compiler->gen >= 4) {
       /* need special handling for "flat" */

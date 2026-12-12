@@ -75,6 +75,29 @@ fdl6_get_ubwc_blockwidth(const struct fdl_layout *layout,
    *blockheight = blocksize[cpp].height;
 }
 
+static uint32_t
+fdl6_linear_fallback_threshold_texels(struct fdl_layout *layout,
+                                      const struct fd_dev_info *info,
+                                      const struct fdl_image_params *params,
+                                      const struct fdl_explicit_layout *explicit_layout)
+{
+   uint32_t threshold = fdl_linear_fallback_threshold_texels(layout, info);
+
+   /* UBWC v6 on a8xx has per-miplevel metadata addressing and avoids the
+    * linear fallback for images that are actually sampled, stored or
+    * rendered to. Keep explicit/imported layouts on the historical path.
+    */
+   if (info->chip >= 8 && info->num_ccu > 1 && layout->ubwc &&
+       !explicit_layout && !params->sparse &&
+       (params->usage & (FDL_IMAGE_USAGE_SAMPLED |
+                         FDL_IMAGE_USAGE_STORAGE |
+                         FDL_IMAGE_USAGE_ATTACHMENT))) {
+      threshold = 1;
+   }
+
+   return threshold;
+}
+
 static void
 fdl6_tile_alignment(struct fdl_layout *layout, uint32_t *heightalign)
 {
@@ -151,7 +174,8 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
    assert(!params->force_ubwc || layout->ubwc);
 
    layout->linear_fallback_threshold_texels =
-      fdl_linear_fallback_threshold_texels(layout, info);
+      fdl6_linear_fallback_threshold_texels(layout, info, params,
+                                            explicit_layout);
 
    if (!params->force_ubwc &&
        layout->width0 < layout->linear_fallback_threshold_texels) {

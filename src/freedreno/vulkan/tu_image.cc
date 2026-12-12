@@ -12,6 +12,7 @@
 #include "drm-uapi/drm_fourcc.h"
 
 #include "util/format/u_format.h"
+#include "util/os_misc.h"
 #include "util/u_atomic.h"
 #include "util/u_debug.h"
 #include "vk_android.h"
@@ -720,6 +721,28 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
       ubwc_enabled = false;
    }
 
+   /* Opt-in A810 diagnostic: disable UBWC only for internally allocated
+    * sampled depth/stencil images. Preserve explicit external modifiers,
+    * color UBWC and other GPUs. The later QCOM_COMPRESSED handling still
+    * forces UBWC for explicit modifiers, as before.
+    */
+   static const bool a810_sampled_depth_diag = []() {
+      const char *env = os_get_option("TU_A810_SAMPLED_DEPTH_DIAG");
+      return env && strcmp(env, "1") == 0;
+   }();
+   const uint64_t sampled_depth_chip = device->physical_device->dev_id.chip_id;
+   const bool sampled_depth_a810 =
+      sampled_depth_chip == 0x44010000ull ||
+      sampled_depth_chip == 0xffff44010000ull;
+   const bool sampled_depth =
+      vk_format_is_depth_or_stencil(pCreateInfo->format) &&
+      (pCreateInfo->usage &
+       (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT));
+
+   if (sampled_depth_a810 && a810_sampled_depth_diag &&
+       modifier == DRM_FORMAT_MOD_INVALID && sampled_depth)
+      ubwc_enabled = false;
+
    if (TU_DEBUG(NOUBWC)) {
       ubwc_enabled = false;
    }
@@ -823,6 +846,20 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
          .sparse = image->vk.create_flags &
             VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT,
          .force_disable_linear_fallback = force_disable_linear_fallback,
+         .usage =
+            COND(image->vk.usage &
+                    (VK_IMAGE_USAGE_SAMPLED_BIT |
+                     VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT),
+                 FDL_IMAGE_USAGE_SAMPLED) |
+            COND(image->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT,
+                 FDL_IMAGE_USAGE_STORAGE) |
+            COND(image->vk.usage &
+                    (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                     VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
+                     VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT |
+                     VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR),
+                 FDL_IMAGE_USAGE_ATTACHMENT),
          .plane = i,
       };
 

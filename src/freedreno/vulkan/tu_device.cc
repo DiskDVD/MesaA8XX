@@ -18,6 +18,7 @@
 
 #include "drm-uapi/drm_fourcc.h"
 #include "git_sha1.h"
+#include "tu_version.h"
 #include "perfcntrs/freedreno_perfcntr.h"
 
 #include "common/freedreno_stompable_regs.h"
@@ -1349,9 +1350,16 @@ tu_get_properties(struct tu_physical_device *pdevice,
    props->sparseResidencyAlignedMipSize = false;
    props->sparseResidencyNonResidentStrict = true;
 
-   snprintf(props->deviceName, sizeof(props->deviceName), "%s",
-            (strlen(pdevice->instance->drirc.debug.force_vk_devicename) > 0) ?
-            pdevice->instance->drirc.debug.force_vk_devicename : pdevice->name);
+   if (strlen(pdevice->instance->drirc.debug.force_vk_devicename) > 0) {
+      snprintf(props->deviceName, sizeof(props->deviceName), "%s",
+               pdevice->instance->drirc.debug.force_vk_devicename);
+   } else {
+      /* Keep the fork/driver version visible in deviceName for support
+       * triage. Turniptools overwrites tu_version.h with the release tag.
+       */
+      snprintf(props->deviceName, sizeof(props->deviceName), "%s %s/%s",
+               pdevice->name, MESA_GIT_SHA1, TUGEN8_DRV_VERSION);
+   }
    memcpy(props->pipelineCacheUUID, pdevice->cache_uuid, VK_UUID_SIZE);
 
    tu_get_physical_device_properties_1_1(pdevice, props);
