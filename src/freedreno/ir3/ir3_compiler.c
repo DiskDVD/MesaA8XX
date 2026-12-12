@@ -102,7 +102,9 @@ uint32_t
 ir3_effective_reg_size(struct ir3_compiler *compiler)
 {
     /* A/B knob: 0/unset = use the profile value (100 = full register file). */
-    static const int scale = debug_get_num_option("IR3_REG_SCALE", 0);
+    static int scale = -1;
+    if (scale < 0)
+        scale = debug_get_num_option("IR3_REG_SCALE", 0);
 
     struct ir3_gpu_profile profile =
        ir3_get_gpu_profile(ir3_chip_id(compiler->dev_id));
