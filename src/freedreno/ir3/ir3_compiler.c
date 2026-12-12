@@ -7,6 +7,7 @@
  */
 
 #include "util/u_call_once.h"
+#include "util/u_debug.h"
 #include "util/ralloc.h"
 
 #include "freedreno_dev_info.h"
@@ -40,6 +41,7 @@ static const struct debug_named_value shader_debug_options[] = {
    {"noaliasrt",  IR3_DBG_NOALIASRT,  "Don't use alias.rt"},
    {"asmroundtrip", IR3_DBG_ASM_ROUNDTRIP, "Disassemble, reassemble and compare every shader"},
    {"thread64",   IR3_DBG_THREAD64,   "Prefer 64-thread wave size (when available)"},
+   {"a8xxfastdelays", IR3_DBG_A8XX_FAST_DELAYS, "Use A7XX delay slots on A8XX"},
 #if MESA_DEBUG
    /* MESA_DEBUG-only options: */
    {"schedmsgs",  IR3_DBG_SCHEDMSGS,  "Enable scheduler debug messages"},
@@ -229,6 +231,35 @@ ir3_compiler_debug_init(void)
    util_call_once(&once, __debug_init);
 }
 
+/* KGSL/DRM may report the chip id with speedbin bits fused into the upper
+ * half (e.g. 0xffff44010000 for A810, raw id 0x44010000). Normalize before
+ * chip-specific comparisons so A8xx-specific code actually triggers.
+ */
+static inline uint32_t
+ir3_chip_id(const struct fd_dev_id *dev_id)
+{
+   return (uint32_t)(dev_id->chip_id & 0xffffffffu);
+}
+
+static inline bool
+ir3_is_a810(const struct fd_dev_id *dev_id)
+{
+   return ir3_chip_id(dev_id) == 0x44010000;
+}
+
+static inline uint32_t
+ir3_ubo_push_coalesce_gap(const struct fd_dev_id *dev_id)
+{
+   switch (ir3_chip_id(dev_id)) {
+   case 0x44010000: /* Adreno 810 */
+      return 128;
+   case 0x44030a20: /* Adreno 829 */
+      return 64;
+   default:
+      return 0;
+   }
+}
+
 struct ir3_compiler *
 ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
                     const struct fd_dev_info *dev_info,
@@ -244,6 +275,13 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
    compiler->is_64bit = fd_dev_64b(dev_id);
    compiler->options = *options;
    compiler->info = dev_info;
+
+   /* Disabling descriptor prefetch is a workaround, not an optimization:
+    * keep it opt-in so the fast path stays the default.
+    */
+   if (ir3_is_a810(dev_id) &&
+       debug_get_bool_option("IR3_A810_NODESCPREFETCH", false))
+      ir3_shader_debug |= IR3_DBG_NODESCPREFETCH;
 
    /* TODO see if older GPU's were different here */
    compiler->branchstack_size = dev_info->props.has_dual_wave_dispatch ? 512 : 256;
@@ -325,7 +363,18 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
 
       compiler->has_alias_tex = (compiler->gen >= 7);
 
-      if (compiler->gen == 7) {
+      /* A8xx may share A7xx ISA timing, but the upstream default keeps the
+       * longer A6xx-like slots (3/6/2). IR3_A8XX_FAST_DELAYS=1 selects
+       * 2/5/1 on gen8; make it the default only after CTS/heavy-scene A/B.
+       */
+      const bool a8xx_fast_delays =
+         compiler->gen >= 8 &&
+         debug_get_bool_option("IR3_A8XX_FAST_DELAYS", false);
+
+      if (a8xx_fast_delays)
+         ir3_shader_debug |= IR3_DBG_A8XX_FAST_DELAYS;
+
+      if (compiler->gen == 7 || a8xx_fast_delays) {
          compiler->delay_slots.alu_to_alu = 2;
          compiler->delay_slots.non_alu = 5;
          compiler->delay_slots.cat3_src2_read = 1;
@@ -398,6 +447,8 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
    compiler->has_ldc_ubos = compiler->gen >= 5;
    compiler->has_bitwise_triops = compiler->gen >= 5;
    compiler->cat3_rel_offset_0_quirk = compiler->gen <= 5;
+
+   compiler->ubo_push_coalesce_gap = ir3_ubo_push_coalesce_gap(dev_id);
 
    /* The driver can't request this unless preambles are supported. */
    if (options->push_ubo_with_preamble)
