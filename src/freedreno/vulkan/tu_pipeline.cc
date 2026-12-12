@@ -1765,6 +1765,16 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
    };
    VkPipelineCreationFeedback stage_feedbacks[MESA_SHADER_STAGES] = { 0 };
 
+   /* aggressive branch only: per-layer FDM and sample-rate shading are
+    * disabled on every A7XX and newer GPU (A7XX..A8XX), selected by
+    * generation rather than by chip_id. This violates Vk spec semantics
+    * for sampleShadingEnable (unique per-sample data) and per-layer FDM
+    * in pre-rasterization shaders; expected to fail relevant CTS tests
+    * (e.g. multiple_interpolation with_sample_decoration).
+    */
+   const bool is_target_gpu =
+      builder->device->physical_device->info->chip >= 7;
+
    const bool executable_info =
       builder->create_flags &
       VK_PIPELINE_CREATE_2_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR;
@@ -1925,7 +1935,8 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
          }
       }
 
-      keys[last_pre_rast_stage].fdm_per_layer = builder->fdm_per_layer;
+      keys[last_pre_rast_stage].fdm_per_layer =
+         is_target_gpu ? false : builder->fdm_per_layer;
    }
 
    if (builder->state & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT) {
@@ -1967,7 +1978,8 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
        * tu_shader_key::force_sample_interp in a bit.
        */
       keys[MESA_SHADER_FRAGMENT].force_sample_interp =
-         !builder->rasterizer_discard && msaa_info && msaa_info->sampleShadingEnable;
+         is_target_gpu ? false :
+         (!builder->rasterizer_discard && msaa_info && msaa_info->sampleShadingEnable);
    }
 
    unsigned char pipeline_blake3[BLAKE3_KEY_LEN];
