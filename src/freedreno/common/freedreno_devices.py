@@ -1544,11 +1544,12 @@ add_gpus([
             # This is possibly also needed for a830 (and all of a8xx),
             # move to a8xx_base if confirmed needed for a830.
             has_fs_tex_prefetch = False,
-            # The blob never enables FS wave-pair dispatch on a810/a812:
-            # WAVE_PAIR_MODE=0 in all 2502 FS programs across the dump
-            # corpus, never 1. Override the a8xx_base default so Turnip
-            # writes A8XX_WAVE_PAIR_DISABLE like the blob does.
-            has_fs_wave_pair_mode = False,
+            # The blob enables FS wave-pair dispatch on a810/a812, so
+            # keep this True (matching a8xx_base): SP_PS_CNTL_1
+            # .WAVE_PAIR_MODE bits 11-12 are 0 in dumps, and 0 decodes
+            # as A8XX_WAVE_PAIR_ENABLE in the register XML (DISABLE
+            # is 1). Do not read the raw 0 as "disabled" here.
+            has_fs_wave_pair_mode = True,
             # Blob sizes the GMEM VPC buffers dynamically up to these
             # maxima on a810 (attr 48K / pos 24K observed; bvpos stays
             # at the observed 20K from a8xx_vpc_cache_sm). The small

@@ -247,6 +247,36 @@ ir3_should_double_threadsize(struct ir3_shader_variant *v, unsigned regs_count)
    }
 }
 
+/* With A8XX_WAVE_PAIR_ENABLE, FS waves are dispatched (and get
+ * registers) two pairs at a time, so the resident wave count must
+ * stay even in units of wave pairs: a limit that falls between two
+ * pairs would be rounded down by the hardware anyway, and reporting
+ * an odd number of pairs to RA/frontends would make occupancy
+ * diverge from what is actually emitted. Apply this to *every*
+ * FS wave limit (register-dependent, branchstack, device cap) so
+ * all consumers see the same model. Keep at least one pair when
+ * more than one fits, mirroring the reg-dependent rule below.
+ */
+static unsigned
+ir3_wave_pair_round_down_waves(const struct ir3_compiler *compiler,
+                               mesa_shader_stage stage, unsigned max_waves)
+{
+   if (stage != MESA_SHADER_FRAGMENT ||
+       !compiler->info->props.has_fs_wave_pair_mode)
+      return max_waves;
+
+   unsigned wave_granularity = compiler->info->wave_granularity;
+   unsigned pairs = max_waves / wave_granularity;
+
+   if (pairs == 0)
+      return max_waves;
+
+   if (pairs > 1)
+      pairs = ROUND_DOWN_TO(pairs, 2);
+
+   return pairs * wave_granularity;
+}
+
 /* Get the maximum number of waves that could be used even if this shader
  * didn't use any registers.
  */
@@ -308,7 +338,7 @@ ir3_get_reg_independent_max_waves(struct ir3_shader_variant *v,
       }
    }
 
-   return max_waves;
+   return ir3_wave_pair_round_down_waves(compiler, v->type, max_waves);
 }
 
 /* Get the maximum number of waves that could be launched limited by reg size.
@@ -321,17 +351,22 @@ ir3_get_reg_dependent_max_waves(const struct ir3_compiler *compiler,
                                 mesa_shader_stage stage, unsigned reg_count,
                                 bool double_threadsize)
 {
-   if (!reg_count)
-      return compiler->info->max_waves;
+   if (!reg_count) {
+      /* No register limit: still apply the FS wave-pair rounding to
+       * the device cap, otherwise callers (e.g. RA's
+       * calc_target_full_pressure) would see a limit the hardware
+       * cannot actually schedule with wave-pair dispatch enabled.
+       */
+      return ir3_wave_pair_round_down_waves(compiler, stage,
+                                            compiler->info->max_waves);
+   }
 
    unsigned pairs = compiler->reg_size_vec4 /
                     (reg_count * (double_threadsize ? 2 : 1));
 
-   if (stage == MESA_SHADER_FRAGMENT &&
-       compiler->info->props.has_fs_wave_pair_mode && pairs > 1)
-      pairs = ROUND_DOWN_TO(pairs, 2);
-
-   return pairs * compiler->info->wave_granularity;
+   return ir3_wave_pair_round_down_waves(compiler, stage,
+                                         pairs *
+                                            compiler->info->wave_granularity);
 }
 
 /* Get the minimum number of registers a shader must declare, even if it doesn't
